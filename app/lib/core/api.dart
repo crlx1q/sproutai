@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'config.dart';
+import 'sprout_core.dart';
 
 class TokenStorage {
   static const _storage = FlutterSecureStorage();
@@ -66,7 +67,16 @@ class ApiClient {
           final revision =
               options.extra['sessionRevision'] as int? ?? _sessionRevision;
           options.extra['sessionRevision'] = revision;
-          if (_isPublicAuth(options.path)) return handler.next(options);
+          if (!_ownOrigin(options)) {
+            return handler.reject(
+              DioException(
+                requestOptions: options,
+                message: 'Запрос за пределы API отменён.',
+                type: DioExceptionType.cancel,
+              ),
+            );
+          }
+          if (_sessionAction(options) == 'public') return handler.next(options);
           String? token;
           try {
             token = await _tokens.accessToken;
@@ -78,53 +88,60 @@ class ApiClient {
           if (revision != _sessionRevision) {
             return handler.reject(_cancelledSession(options));
           }
-          if (token != null && !_isPublicAuth(options.path)) {
+          if (token != null && token.isNotEmpty) {
             options.headers['Authorization'] = 'Bearer $token';
           }
           handler.next(options);
         },
         onError: (error, handler) async {
-          final revision = error.requestOptions.extra['sessionRevision'];
+          final opts = error.requestOptions;
+          final revision = opts.extra['sessionRevision'];
           if (revision != _sessionRevision) {
-            return handler.next(_cancelledSession(error.requestOptions));
+            return handler.next(_cancelledSession(opts));
           }
-          if (error.response?.statusCode == 401 &&
-              !_isPublicAuth(error.requestOptions.path) &&
-              error.requestOptions.extra['sessionRevision'] ==
-                  _sessionRevision &&
-              error.requestOptions.extra['retried'] != true) {
+          try {
+            if (_sessionAction(opts, status: error.response?.statusCode) !=
+                'refresh') {
+              return handler.next(error);
+            }
             final current = await _tokens.accessToken;
+            final action = _sessionAction(
+              opts,
+              status: 401,
+              rotated:
+                  current != null &&
+                  current.isNotEmpty &&
+                  opts.headers['Authorization'] != 'Bearer $current',
+            );
+            if (action == 'cancel') {
+              return handler.next(_cancelledSession(opts));
+            }
+            final refreshed = action == 'retry' || await _tryRefresh();
             if (revision != _sessionRevision) {
-              return handler.next(_cancelledSession(error.requestOptions));
+              return handler.next(_cancelledSession(opts));
             }
-            final changed =
-                current != null &&
-                error.requestOptions.headers['Authorization'] !=
-                    'Bearer $current';
-            final refreshed = changed || await _tryRefresh();
+            if (!refreshed) return handler.next(error);
+            final token = await _tokens.accessToken;
             if (revision != _sessionRevision) {
-              return handler.next(_cancelledSession(error.requestOptions));
+              return handler.next(_cancelledSession(opts));
             }
-            if (refreshed) {
-              final opts = error.requestOptions..extra['retried'] = true;
-              // Multipart streams are consumed by the first request.
-              if (opts.data is FormData) {
-                opts.data = (opts.data as FormData).clone();
-              }
-              final token = await _tokens.accessToken;
-              if (revision != _sessionRevision) {
-                return handler.next(_cancelledSession(error.requestOptions));
-              }
-              opts.headers['Authorization'] = 'Bearer $token';
-              try {
-                final response = await dio.fetch(opts);
-                return handler.resolve(response);
-              } on DioException catch (retryError) {
-                return handler.next(retryError);
-              }
+            if (token == null || token.isEmpty) return handler.next(error);
+            // Replay a consumed multipart stream exactly once after rotation.
+            opts.extra['retried'] = true;
+            if (opts.data is FormData) {
+              opts.data = (opts.data as FormData).clone();
             }
+            opts.headers['Authorization'] = 'Bearer $token';
+            final response = await dio.fetch(opts);
+            return handler.resolve(response);
+          } on DioException catch (retryError) {
+            return handler.next(retryError);
+          } catch (failure) {
+            // Keychain failures are recoverable and must always complete Dio's handler.
+            return handler.next(
+              DioException(requestOptions: opts, error: failure),
+            );
           }
-          handler.next(error);
         },
       ),
     );
@@ -135,6 +152,7 @@ class ApiClient {
   late final Dio _refreshDio;
   Future<bool>? _refreshing;
   int _sessionRevision = 0;
+  int get sessionRevision => _sessionRevision;
   void Function()? onSessionExpired;
 
   DioException _cancelledSession(RequestOptions options) => DioException(
@@ -143,10 +161,25 @@ class ApiClient {
     message: 'Аккаунт изменился. Старый запрос отменён.',
   );
 
-  static bool _isPublicAuth(String path) =>
-      path.endsWith('/auth/login') ||
-      path.endsWith('/auth/register') ||
-      path.endsWith('/auth/refresh');
+  bool _ownOrigin(RequestOptions options) {
+    final base = Uri.tryParse(dio.options.baseUrl);
+    if (base == null || !base.hasAuthority) {
+      return !Uri.parse(options.path).hasAuthority;
+    }
+    return options.uri.origin == base.origin;
+  }
+
+  String _sessionAction(
+    RequestOptions request, {
+    int? status,
+    bool rotated = false,
+  }) => SproutCore.call<String>('session', {
+    'path': request.uri.path,
+    'status': status,
+    'retried': request.extra['retried'] == true,
+    'rotated': rotated,
+    'stale': request.extra['sessionRevision'] != _sessionRevision,
+  });
 
   /// Invalidates refresh work started by a previous account.
   void resetSession() {
@@ -168,7 +201,8 @@ class ApiClient {
   Future<bool> _refreshTokens() async {
     final revision = _sessionRevision;
     final refresh = await _tokens.refreshToken;
-    if (refresh == null) {
+    if (revision != _sessionRevision) return false;
+    if (refresh == null || refresh.isEmpty) {
       if (revision == _sessionRevision) onSessionExpired?.call();
       return false;
     }
@@ -178,9 +212,17 @@ class ApiClient {
         data: {'refreshToken': refresh},
       );
       if (revision != _sessionRevision) return false;
+      final access = res.data['accessToken'];
+      final refreshToken = res.data['refreshToken'];
+      if (access is! String ||
+          access.isEmpty ||
+          refreshToken is! String ||
+          refreshToken.isEmpty) {
+        return false;
+      }
       return await _tokens.mutateIfCurrent(
         () => revision == _sessionRevision,
-        () => _tokens.save(res.data['accessToken'], res.data['refreshToken']),
+        () => _tokens.save(access, refreshToken),
       );
     } on DioException catch (error) {
       if (revision == _sessionRevision &&
@@ -196,6 +238,18 @@ class ApiClient {
       return false;
     }
   }
+}
+
+/// Only availability failures may use an existing, same-session snapshot.
+bool isTemporaryReadError(Object e) {
+  if (e is! DioException) return false;
+  if (e.type == DioExceptionType.badResponse) {
+    return const {502, 503, 504}.contains(e.response?.statusCode);
+  }
+  return e.type == DioExceptionType.connectionError ||
+      e.type == DioExceptionType.connectionTimeout ||
+      e.type == DioExceptionType.sendTimeout ||
+      e.type == DioExceptionType.receiveTimeout;
 }
 
 /// Человекочитаемое сообщение из ошибки Dio.

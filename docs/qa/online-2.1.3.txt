@@ -1,0 +1,26 @@
+Sprout AI Go 2.1.3. Verified 2026-12-27 UTC.
+Original HTTPS GET /api/health: HTTP 200, ok=true, push.enabled=false, reminders.started=true. GET /api/plants without credentials: HTTP 401. No production login, mutation, credentials or deployment.
+Flutter Android ARM64 release engine c29809135135e262a912cf583b2c90deb9ded610: official ELF build ID 3b59a13cab16a01f9e67d35dd58d35015c122ca1 and .text SHA-256 fc2d633b5e6c13a3367f9002cc84e5886c5fbac9a6c5c89e23907b8548c10398 match the previous APK (stripped).
+13 isolated tests passed, using release flags and in-process synthetic HTTP adapters for original/QA API contracts, authentication, token refresh and garden flow. 15 Rust tests passed. A run without the release-specific local-notification flag left a Firebase init timer pending in one widget test; rerun using the real release flags passed.
+All 12 generated Flutter assets are byte-identical to those in the signed APK. Only AndroidManifest.xml, resources.arsc and newly compiled lib/arm64-v8a/libapp.so changed compared to QA 2.1.2, excluding signing metadata. Other Android plugin/engine libraries, Rust binary and UI assets were unchanged.
+usesCleartextTraffic=false; Android 7+ arm64-v8a. Independent signing certificate SHA-256: 9b26715e78b3f50a467b3c391088990e2f1cae0ef5cae462b1c943e06e5caba5. No physical phone, real account or ARM64 Android emulator test; available x86 emulator does not support ARM64. No real photos, Gemini or FCM tests.
+
+SHA-256 542c73049739a841a70d53cfbd00fb91f1f89967c3f2bbfc07ad5c4dd2d5ecee
+APK Signature Scheme v2 OK
+ZIP alignment 16KiB OK
+package: name='com.crlx1q.sproutai.online' versionCode='2006' versionName='2.1.3' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'
+sdkVersion:'24'
+targetSdkVersion:'36'
+application-label:'Sprout AI Go'
+launchable-activity: name='com.crlx1q.sproutai.MainActivity'  label='' icon=''
+native-code: 'arm64-v8a'
+Dart .text and .rodata match the local Flutter AOT build
+Default API in AOT: https://sproutai.crlx1q.com
+libapp.so AArch64, ELF 16KiB OK
+libdatastore_shared_counter.so AArch64, ELF 16KiB OK
+libflutter.so AArch64, ELF 16KiB OK
+libimage_processing_util_jni.so AArch64, ELF 16KiB OK
+Rust .text, .rodata, .data.rel.ro match the bundled library
+libsprout_core.so AArch64, ELF 16KiB OK
+libsurface_util_jni.so AArch64, ELF 16KiB OK
+PASS: package structure, native ABI and signing only. No physical-device assertion.

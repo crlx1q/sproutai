@@ -6,6 +6,8 @@ import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 
 import '../core/api.dart';
+import '../core/garden_read.dart';
+import '../widgets/connection_notice.dart';
 import '../models/models.dart';
 import '../models/weekly_history.dart';
 import '../providers/plants_provider.dart';
@@ -72,18 +74,11 @@ class _PlantScreenState extends ConsumerState<PlantScreen> {
               error: (error, _) => Center(
                 child: Padding(
                   padding: const EdgeInsets.all(24),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(apiErrorMessage(error), textAlign: TextAlign.center),
-                      const SizedBox(height: 12),
-                      OutlinedButton(
-                        onPressed: () => ref.invalidate(
-                          plantDetailsProvider(widget.plantId),
-                        ),
-                        child: const Text('Повторить'),
-                      ),
-                    ],
+                  child: ConnectionNotice(
+                    title: 'Карточка растения недоступна',
+                    message: apiErrorMessage(error),
+                    onRetry: () =>
+                        ref.invalidate(plantDetailsProvider(widget.plantId)),
                   ),
                 ),
               ),
@@ -110,7 +105,11 @@ class _PlantScreenState extends ConsumerState<PlantScreen> {
     return RefreshIndicator(
       onRefresh: () async {
         ref.invalidate(plantDetailsProvider(plant.id));
-        await ref.read(plantDetailsProvider(plant.id).future);
+        try {
+          await ref.read(plantDetailsProvider(plant.id).future);
+        } catch (_) {
+          /* Rendered by AsyncError. */
+        }
       },
       child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 40),
@@ -138,67 +137,94 @@ class _PlantScreenState extends ConsumerState<PlantScreen> {
           ),
           if (plant.growthGoal.isNotEmpty) Text('Цель: ${plant.growthGoal}'),
           const SizedBox(height: 16),
-          SoftCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Текущее состояние', style: theme.textTheme.titleMedium),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 12,
-                  runSpacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text(
-                      '${plant.healthScore}/100',
-                      style: theme.textTheme.headlineMedium,
+          if (!plant.hasHealthObservation)
+            SoftCard(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.eco_outlined, color: colors.primary),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Пока без оценки',
+                          style: theme.textTheme.titleMedium,
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Начните с первого контрольного фото. До него нельзя оценить состояние растения.',
+                          style: theme.textTheme.bodyMedium,
+                        ),
+                      ],
                     ),
-                    StatusChip(status: plant.healthStatus),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: LinearProgressIndicator(
-                    value: plant.healthScore.clamp(0, 100) / 100,
-                    minHeight: 8,
-                    backgroundColor: colors.surfaceContainerHighest,
-                    color: plant.healthStatus == 'sick'
-                        ? colors.error
-                        : colors.primary,
                   ),
-                ),
-                const SizedBox(height: 14),
-                Text(
-                  healthTrendLabel(plant.healthTrend),
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    color: plant.healthTrend == 'down'
-                        ? colors.error
-                        : colors.primary,
-                  ),
-                ),
-                if (plant.previousHealthScore != null)
-                  Text('Предыдущая оценка: ${plant.previousHealthScore}/100'),
-                if (plant.lastProgressNote.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  Text(plant.lastProgressNote),
                 ],
-                if (plant.healthTrend == 'up' &&
-                    plant.healthStatus != 'thriving') ...[
+              ),
+            )
+          else
+            SoftCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Текущее состояние', style: theme.textTheme.titleMedium),
                   const SizedBox(height: 8),
-                  const Text(
-                    'Есть улучшение, но признаки проблемы ещё сохраняются. '
-                    'Продолжайте план ухода до следующего фото.',
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        '${plant.healthScore}/100',
+                        style: theme.textTheme.headlineMedium,
+                      ),
+                      StatusChip(status: plant.healthStatus),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: LinearProgressIndicator(
+                      value: plant.healthScore.clamp(0, 100) / 100,
+                      minHeight: 8,
+                      backgroundColor: colors.surfaceContainerHighest,
+                      color: plant.healthStatus == 'sick'
+                          ? colors.error
+                          : colors.primary,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    healthTrendLabel(plant.healthTrend),
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      color: plant.healthTrend == 'down'
+                          ? colors.error
+                          : colors.primary,
+                    ),
+                  ),
+                  if (plant.previousHealthScore != null)
+                    Text('Предыдущая оценка: ${plant.previousHealthScore}/100'),
+                  if (plant.lastProgressNote.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(plant.lastProgressNote),
+                  ],
+                  if (plant.healthTrend == 'up' &&
+                      plant.healthStatus != 'thriving') ...[
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Есть улучшение, но признаки проблемы ещё сохраняются. '
+                      'Продолжайте план ухода до следующего фото.',
+                    ),
+                  ],
+                  const SizedBox(height: 8),
+                  Text(
+                    'Оценка относится к последнему фото. Между проверками состояние неизвестно.',
+                    style: theme.textTheme.labelSmall,
                   ),
                 ],
-                const SizedBox(height: 8),
-                Text(
-                  'Оценка относится к последнему фото. Между проверками состояние неизвестно.',
-                  style: theme.textTheme.labelSmall,
-                ),
-              ],
+              ),
             ),
-          ),
           const SizedBox(height: 16),
           SoftCard(
             color: colors.secondaryContainer,
@@ -280,7 +306,11 @@ class _PlantScreenState extends ConsumerState<PlantScreen> {
             urgent: plant.needsWater,
             enabled: !_busy,
             onDone: () => _perform(
-              () => _plants.water(plant.id),
+              () => _plants.water(
+                plant.id,
+                observed: plant.lastWateredAt,
+                guard: true,
+              ),
               'Полив отмечен. Расписание обновлено.',
             ),
             onLater: () => _perform(
@@ -301,7 +331,11 @@ class _PlantScreenState extends ConsumerState<PlantScreen> {
             urgent: plant.needsFertilizer,
             enabled: !_busy,
             onDone: () => _perform(
-              () => _plants.fertilize(plant.id),
+              () => _plants.fertilize(
+                plant.id,
+                observed: plant.lastFertilizedAt,
+                guard: true,
+              ),
               'Подкормка отмечена. Следующий срок пересчитан.',
             ),
             onLater: () => _perform(
@@ -597,7 +631,7 @@ class _PlantScreenState extends ConsumerState<PlantScreen> {
             children: [
               for (final field in [
                 (water, 'Полив: интервал, дней', 365),
-                (amount, 'Воды за полив, мл', 10000),
+                (amount, 'Воды за полив, мл', 100000),
                 (fertilizer, 'Подкормка: интервал, дней', 365),
               ]) ...[
                 TextFormField(
@@ -855,14 +889,10 @@ String _when(DateTime? value) {
   if (value == null) return 'Дата пока не определена';
   final due = value.toLocal();
   final now = DateTime.now();
-  final days = DateTime(
-    due.year,
-    due.month,
-    due.day,
-  ).difference(DateTime(now.year, now.month, now.day)).inDays;
+  final days = localDayDistance(now, due);
   if (days < 0) return 'Пора · с ${DateFormat('d MMM', 'ru').format(due)}';
-  if (days == 0) return 'Сегодня';
-  if (days == 1) return 'Завтра';
+  if (days == 0) return 'Сегодня · ${DateFormat('HH:mm', 'ru').format(due)}';
+  if (days == 1) return 'Завтра · ${DateFormat('HH:mm', 'ru').format(due)}';
   return '${DateFormat('d MMM', 'ru').format(due)} · через $days дн.';
 }
 

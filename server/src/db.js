@@ -10,7 +10,10 @@ export async function connectDb() {
 }
 
 async function seedAdmin() {
-  const existing = await User.findOne({ email: config.adminEmail });
+  // A local instance without admin credentials must never promote an
+  // arbitrary account or try to hash a missing password.
+  if (!config.adminEmail) return;
+  const existing = await User.findOne({ email: config.adminEmail.trim().toLowerCase() });
   if (existing) {
     if (existing.role !== 'admin') {
       existing.role = 'admin';
@@ -18,6 +21,7 @@ async function seedAdmin() {
     }
     return;
   }
+  if (!config.adminPassword) throw new Error('ADMIN_PASSWORD required to seed a new administrator');
   await User.create({
     email: config.adminEmail,
     passwordHash: await bcrypt.hash(config.adminPassword, 10),

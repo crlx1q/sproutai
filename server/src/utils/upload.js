@@ -8,7 +8,7 @@ import { v2 as cloudinary } from 'cloudinary';
 import { config } from '../config.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const uploadsDir = path.resolve(__dirname, '../../uploads');
+export const uploadsDir = process.env.SPROUT_UPLOADS_DIR ? path.resolve(process.env.SPROUT_UPLOADS_DIR) : path.resolve(__dirname, '../../uploads');
 fs.mkdirSync(uploadsDir, { recursive: true });
 
 // Cloudinary включается автоматически, если в окружении заданы креды.

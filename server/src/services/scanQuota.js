@@ -1,3 +1,4 @@
+import { core } from './core.js';
 import { User } from '../models/User.js';
 import { config } from '../config.js';
 import { DAY_MS } from '../utils/plantCare.js';
@@ -11,13 +12,11 @@ export class AnalysisError extends Error {
 }
 
 export function quotaView(user, limit = config.freeScansPerMonth, now = new Date()) {
-  const pro = user.plan === 'pro' && (!user.proUntil || new Date(user.proUntil) > now);
-  return {
-    plan: pro ? 'pro' : 'free',
-    limit: pro ? null : limit,
-    used: user.scansUsed || 0,
-    remaining: pro ? null : Math.max(0, limit - (user.scansUsed || 0)),
-  };
+  const until = user.proUntil == null ? null : new Date(user.proUntil).getTime();
+  return core('quota', {
+    now: now.getTime(), until: Number.isNaN(until) ? 'bad' : until,
+    plan: user.plan, used: user.scansUsed, limit,
+  });
 }
 
 export function createScanQuota({ users = User, limit = config.freeScansPerMonth, clock = () => new Date() } = {}) {

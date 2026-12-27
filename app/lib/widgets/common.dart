@@ -11,7 +11,14 @@ class StatusChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     final (label, bg, fg, icon) = switch (status) {
+      'unchecked' => (
+        'Пока без оценки',
+        scheme.surfaceContainerHighest,
+        scheme.onSurfaceVariant,
+        Icons.eco_outlined,
+      ),
       'thriving' => (
         'Здоров',
         AppColors.secondaryContainer,
@@ -176,10 +183,18 @@ class SectionHeader extends StatelessWidget {
         ),
         if (action != null)
           Flexible(
-            child: TextButton(
-              onPressed: onAction,
-              child: Text(action!, textAlign: TextAlign.end),
-            ),
+            child: onAction == null
+                ? Text(
+                    action!,
+                    textAlign: TextAlign.end,
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  )
+                : TextButton(
+                    onPressed: onAction,
+                    child: Text(action!, textAlign: TextAlign.end),
+                  ),
           ),
       ],
     );

@@ -7,23 +7,26 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:timezone/data/latest.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
+import '../core/sprout_core.dart';
 import '../models/models.dart';
 
 class PlantReminder {
-  const PlantReminder(this.plantId, this.type, this.name, this.dueAt);
+  const PlantReminder(
+    this.plantId,
+    this.type,
+    this.name,
+    this.dueAt, {
+    this.scheduledId,
+  });
+  final int? scheduledId;
   final String plantId;
   final String type;
   final String name;
   final DateTime dueAt;
 
   String get cycle => '$plantId:$type:${dueAt.toUtc().toIso8601String()}';
-  int get id {
-    var hash = 0x811c9dc5;
-    for (final unit in '$plantId:$type'.codeUnits) {
-      hash = ((hash ^ unit) * 0x01000193) & 0x3fffffff;
-    }
-    return 0x20000000 + hash;
-  }
+  int get id =>
+      scheduledId ?? SproutCore.call<int>('reminderId', '$plantId:$type');
 
   String get title => switch (type) {
     'watering' => 'Пора полить: $name 💧',
@@ -38,24 +41,34 @@ class PlantReminder {
 }
 
 List<PlantReminder> planPlantReminders(List<Plant> plants) {
-  final reminders = <PlantReminder>[];
-  for (final plant in plants) {
-    final dates = {
-      'watering': plant.wateringDueAt,
-      'fertilizing': plant.fertilizingDueAt,
-      'checkup': plant.checkupDueAt,
+  final rows = SproutCore.call<List>('reminders', [
+    for (final plant in plants)
+      {
+        'id': plant.id,
+        'enabled': plant.reminderEnabled,
+        'due': [
+          plant.wateringDueAt?.millisecondsSinceEpoch,
+          plant.fertilizingDueAt?.millisecondsSinceEpoch,
+          plant.checkupDueAt?.millisecondsSinceEpoch,
+        ],
+      },
+  ]);
+  return rows.map((entry) {
+    final plant = plants[entry[0] as int];
+    final type = entry[1] as String;
+    final when = switch (type) {
+      'watering' => plant.wateringDueAt,
+      'fertilizing' => plant.fertilizingDueAt,
+      _ => plant.checkupDueAt,
     };
-    for (final entry in dates.entries) {
-      if (entry.value != null && plant.isReminderEnabled(entry.key)) {
-        reminders.add(
-          PlantReminder(plant.id, entry.key, plant.name, entry.value!),
-        );
-      }
-    }
-  }
-  reminders.sort((a, b) => a.dueAt.compareTo(b.dueAt));
-  // iOS retains at most 64 pending local notifications.
-  return reminders.take(60).toList();
+    return PlantReminder(
+      plant.id,
+      type,
+      plant.name,
+      when!,
+      scheduledId: entry[2] as int,
+    );
+  }).toList();
 }
 
 /// Local fallback when this device cannot use the server's FCM integration.
@@ -250,16 +263,16 @@ class NotificationService {
         if (revision != _revision) return;
         final key = '${plan.id}';
         next[key] = plan.cycle;
-        // A missing pending request with the same cycle means it already fired.
-        if (previous[key] == plan.cycle &&
-            (!pending.contains(plan.id) ||
-                pendingTitles[plan.id] == plan.title)) {
-          continue;
-        }
-        final now = DateTime.now().toUtc();
-        final when = plan.dueAt.toUtc().isAfter(now)
-            ? plan.dueAt.toUtc()
-            : now.add(const Duration(minutes: 1));
+        // Restore lost future alarms without duplicating an overdue delivery.
+        final time = SproutCore.call<int?>('localDecision', {
+          'due': plan.dueAt.millisecondsSinceEpoch,
+          'now': DateTime.now().millisecondsSinceEpoch,
+          'same': previous[key] == plan.cycle,
+          'pending': pending.contains(plan.id),
+          'sameTitle': pendingTitles[plan.id] == plan.title,
+        });
+        if (time == null) continue;
+        final when = DateTime.fromMillisecondsSinceEpoch(time, isUtc: true);
         await _plugin.zonedSchedule(
           id: plan.id,
           title: plan.title,

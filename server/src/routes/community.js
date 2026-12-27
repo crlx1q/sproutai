@@ -1,10 +1,16 @@
+import { core } from '../services/core.js';
 import { Router } from 'express';
 import { requireAuth } from '../middleware/auth.js';
 import { upload, saveImage } from '../utils/upload.js';
 import { Post } from '../models/Post.js';
+import { Plant } from '../models/Plant.js';
 import { Comment } from '../models/Comment.js';
 
 const router = Router();
+router.param('id', (req, res, next, id) => {
+  if (!/^[a-f0-9]{24}$/i.test(id)) return res.status(400).json({ error: 'Некорректный идентификатор' });
+  next();
+});
 router.use(requireAuth);
 
 function postView(post, userId) {
@@ -23,7 +29,7 @@ function postView(post, userId) {
 }
 
 router.get('/posts', async (req, res) => {
-  const page = Math.max(1, parseInt(req.query.page || '1', 10));
+  const page = core('page', req.query.page);
   const limit = 20;
   const posts = await Post.find()
     .sort({ createdAt: -1 })
@@ -36,8 +42,14 @@ router.get('/posts', async (req, res) => {
 });
 
 router.post('/posts', upload.single('image'), async (req, res) => {
-  const { text, plantId } = req.body || {};
-  if (!text) return res.status(400).json({ error: 'Нужен текст поста' });
+  const plantId = req.body?.plantId;
+  let text;
+  try { text = core('cleanText', req.body?.text); }
+  catch { return res.status(400).json({ error: 'Нужен текст поста' }); }
+  if (plantId && (typeof plantId !== 'string' || !/^[a-f0-9]{24}$/i.test(plantId)
+    || !(await Plant.exists({ _id: plantId, userId: req.user._id })))) {
+    return res.status(404).json({ error: 'Растение не найдено' });
+  }
   let imageUrl = null;
   if (req.file) imageUrl = await saveImage(req.file.buffer);
 
@@ -59,13 +71,16 @@ router.delete('/posts/:id', async (req, res) => {
 });
 
 router.post('/posts/:id/like', async (req, res) => {
-  const post = await Post.findById(req.params.id);
+  const id = req.user._id;
+  // One Mongo update: toggles on the same post cannot overwrite one another.
+  const likes = { $ifNull: ['$likes', []] };
+  const post = await Post.findOneAndUpdate({ _id: req.params.id }, [
+    { $set: { likes: { $cond: [
+      { $in: [id, likes] }, { $setDifference: [likes, [id]] }, { $setUnion: [likes, [id]] },
+    ] } } },
+  ], { new: true });
   if (!post) return res.status(404).json({ error: 'Пост не найден' });
-  const idx = post.likes.findIndex((id) => id.equals(req.user._id));
-  if (idx >= 0) post.likes.splice(idx, 1);
-  else post.likes.push(req.user._id);
-  await post.save();
-  res.json({ likesCount: post.likes.length, likedByMe: idx < 0 });
+  res.json({ likesCount: post.likes.length, likedByMe: post.likes.some((like) => like.equals(id)) });
 });
 
 router.get('/posts/:id/comments', async (req, res) => {
@@ -83,14 +98,18 @@ router.get('/posts/:id/comments', async (req, res) => {
 });
 
 router.post('/posts/:id/comments', async (req, res) => {
-  const { text } = req.body || {};
-  if (!text) return res.status(400).json({ error: 'Нужен текст комментария' });
+  let text;
+  try { text = core('cleanText', req.body?.text); }
+  catch { return res.status(400).json({ error: 'Нужен текст комментария' }); }
   const post = await Post.findById(req.params.id);
   if (!post) return res.status(404).json({ error: 'Пост не найден' });
 
   const comment = await Comment.create({ postId: post._id, userId: req.user._id, text });
-  post.commentsCount += 1;
-  await post.save();
+  const counted = await Post.updateOne({ _id: post._id }, { $inc: { commentsCount: 1 } });
+  if (!counted.matchedCount) {
+    await comment.deleteOne();
+    return res.status(404).json({ error: 'Пост не найден' });
+  }
   await comment.populate('userId', 'name avatarUrl');
   res.status(201).json({
     comment: {

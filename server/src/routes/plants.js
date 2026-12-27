@@ -1,3 +1,5 @@
+import { handleObservedCare } from '../services/observedCare.js';
+import { core } from '../services/core.js';
 import { Router } from 'express';
 import mongoose from 'mongoose';
 import { requireAuth } from '../middleware/auth.js';
@@ -9,7 +11,7 @@ import { JournalEntry } from '../models/JournalEntry.js';
 import { Reminder } from '../models/Reminder.js';
 import { Scan } from '../models/Scan.js';
 import { plantView, ownPlantView, syncCareReminders, ensureBaseline, analysisOptions, baselineData } from '../services/plantProgress.js';
-import { DAY_MS, CHECKUP_DAYS, GROWTH_STAGES, applyPlantAnalysis, asDate, buildWeeklyHistory, changedCareFields, journalSnapshot, validateCare } from '../utils/plantCare.js';
+import { CHECKUP_DAYS, GROWTH_STAGES, applyPlantAnalysis, asDate, buildWeeklyHistory, changedCareFields, journalSnapshot, validateCare } from '../utils/plantCare.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -35,25 +37,34 @@ router.get('/tasks/today', async (req, res) => {
   const plants = await Plant.find({ userId: req.user._id });
   const reminders = await Reminder.find({ userId: req.user._id });
   const views = plants.map((p) => plantView(p, reminders));
-  const needWater = views.filter((p) => p.needsWater);
-  const needFertilizer = views.filter((p) => p.needsFertilizer);
-  const needCheckup = views.filter((p) => p.needsCheckup);
-  res.json({ needWater, needFertilizer, needCheckup, count: needWater.length + needFertilizer.length + needCheckup.length });
+  const tasks = core('tasks', views.map((p) =>
+    (p.needsWater ? 1 : 0) | (p.needsFertilizer ? 2 : 0) | (p.needsCheckup ? 4 : 0)));
+  const at = (i) => views[i];
+  res.json({ needWater: tasks.thirsty.map(at), needFertilizer: tasks.fertilizer.map(at),
+    needCheckup: tasks.checkups.map(at), count: tasks.count });
 });
 
 router.post('/water-all', async (req, res) => {
   const plants = await Plant.find({ userId: req.user._id });
   const now = new Date();
   const due = plants.filter((p) => p.wateringDueAt() <= now);
+  let watered = 0;
   for (const plant of due) {
-    plant.lastWateredAt = now;
-    plant.wateringSnoozedUntil = null;
-    plant.lastWaterNotifiedAt = null;
-    plant.lastWaterDeliveredAt = null;
-    await plant.save();
-    await syncCareReminders(plant);
+    // Do not overwrite another device's watering, snooze or schedule edit
+    // between the user-scoped read above and this write. Legacy documents
+    // without a previous timestamp still match Mongo's null equality.
+    const updated = await Plant.findOneAndUpdate(
+      { _id: plant._id, userId: req.user._id,
+        lastWateredAt: plant.lastWateredAt ?? null,
+        wateringSnoozedUntil: plant.wateringSnoozedUntil ?? null,
+        updatedAt: plant.updatedAt ?? null },
+      { $set: {lastWateredAt: now, wateringSnoozedUntil: null,
+        lastWaterNotifiedAt: null, lastWaterDeliveredAt: null} },
+      { new: true, runValidators: true },
+    );
+    if (updated) { watered++; await syncCareReminders(updated); }
   }
-  res.json({ watered: due.length });
+  res.json({ watered });
 });
 
 router.post('/', upload.single('photo'), async (req, res) => {
@@ -72,7 +83,9 @@ router.post('/', upload.single('photo'), async (req, res) => {
     stage: GROWTH_STAGES.includes(body.stage) ? body.stage : grown ? 'seedling' : 'mature',
     plantedAt: plantedAt || (grown ? new Date() : null), growthGoal: String(body.growthGoal || '').slice(0, 2000),
     photoUrl: typeof body.photoUrl === 'string' ? body.photoUrl : null, care: { ...care },
-    careManualFields: changedCareFields({}, care), lastWateredAt: new Date(),
+    careManualFields: changedCareFields({}, care),
+    // Adding a plant is not a watering event; first due date already anchors to createdAt.
+    lastWateredAt: null,
   };
   let sourceScan = null;
   if (body.scanId) {
@@ -186,6 +199,14 @@ for (const [action, timestamp, snoozed, notified] of [
   ['fertilize', 'lastFertilizedAt', 'fertilizingSnoozedUntil', 'lastFertilizeNotifiedAt'],
 ]) {
   router.post(`/:id/${action}`, async (req, res) => {
+    // Old clients keep the original API. New clients send the instant they
+    // observed, including an explicit null for a first-ever mark.
+    if (Object.hasOwn(req.body ?? {}, 'observedAt')) {
+      return handleObservedCare(req, res, {
+        store: Plant, action, validId: mongoose.isValidObjectId,
+        sync: syncCareReminders, view: ownPlantView,
+      });
+    }
     const plant = await findOwnPlant(req, res);
     if (!plant) return;
     plant[timestamp] = new Date();
@@ -206,7 +227,8 @@ router.post('/:id/care/snooze', async (req, res) => {
   if (!['watering', 'fertilizing'].includes(type) || !Number.isInteger(days) || days < 1 || days > 30) {
     return res.status(400).json({ error: 'Укажите тип ухода и срок переноса от 1 до 30 дней' });
   }
-  plant[type === 'watering' ? 'wateringSnoozedUntil' : 'fertilizingSnoozedUntil'] = new Date(Date.now() + days * DAY_MS);
+  const field = type === 'watering' ? 'wateringSnoozedUntil' : 'fertilizingSnoozedUntil';
+  plant[field] = new Date(core('snooze', { previous: asDate(plant[field])?.getTime(), now: Date.now(), days }));
   await plant.save();
   await syncCareReminders(plant);
   res.json({ plant: await ownPlantView(plant) });

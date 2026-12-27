@@ -1,0 +1,47 @@
+// Pin plugin buildscript-only dependencies to the root's AGP and Kotlin version.
+gradle.beforeProject { p ->
+    if (p.rootProject.name != "gradle") {
+        p.buildscript.configurations.configureEach { conf ->
+          conf.resolutionStrategy.eachDependency { d ->
+            if (d.requested.group == 'com.android.tools.build' && d.requested.name == 'gradle') d.useVersion('8.9.1')
+            if (d.requested.group == 'org.jetbrains.kotlin' && d.requested.name == 'kotlin-gradle-plugin') d.useVersion('2.1.0')
+          }
+        }
+    }
+}
+// For a preinstalled staging NDK only. Flutter 3.38 uses a comment-only
+// CMakeLists to request the NDK. Never skip a module with native sources.
+if (System.getenv('SPROUT_SKIP_EMPTY_CMAKE') == '1') {
+    gradle.beforeProject { p ->
+        if (p.path == ':app') {
+            p.afterEvaluate {
+                def script = p.android.externalNativeBuild.cmake.path
+                if (script != null && script.isFile() &&
+                    script.canonicalPath.endsWith('/flutter_tools/gradle/src/main/scripts/CMakeLists.txt') &&
+                    script.readLines().every { it.trim().isEmpty() || it.trim().startsWith('#') } &&
+                    p.file('src/main/jniLibs/arm64-v8a/libsprout_core.so').isFile()) {
+                    p.tasks.configureEach { t ->
+                        if (t.name.startsWith('configureCMake') || t.name.startsWith('buildCMake') || t.name.startsWith('externalNativeBuild')) {
+                            t.enabled = false
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+// AGP 8.9/D8 can read Kotlin 2.1 metadata. A transitive dependency may
+// otherwise upgrade just the runtime to 2.2 while plug-ins still use 2.1.
+gradle.beforeProject { p ->
+    if (p.rootProject.name != 'gradle') {
+        p.configurations.configureEach { cfg ->
+            cfg.resolutionStrategy.eachDependency { d ->
+                if (d.requested.group == 'org.jetbrains.kotlin' &&
+                    d.requested.name in ['kotlin-stdlib', 'kotlin-stdlib-common', 'kotlin-reflect'] &&
+                    (d.requested.version ?: '').startsWith('2.2.')) {
+                    d.useVersion('2.1.20')
+                }
+            }
+        }
+    }
+}

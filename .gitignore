@@ -19,3 +19,11 @@ build/
 # Misc
 *.log
 .DS_Store
+
+# Rebuildable Rust / local integration files
+rust-core/target/
+local-fixtures/
+*.jks
+*.keystore
+*.p12
+app/ios/Rust/*.a

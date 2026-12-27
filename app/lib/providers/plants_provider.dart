@@ -4,6 +4,8 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/api.dart';
+import '../core/config.dart';
+import '../core/garden_read.dart';
 import '../models/models.dart';
 import '../models/weekly_history.dart';
 import '../services/push_service.dart';
@@ -15,13 +17,18 @@ final plantsProvider = AsyncNotifierProvider<PlantsNotifier, List<Plant>>(
 
 class PlantsNotifier extends AsyncNotifier<List<Plant>> {
   ApiClient get _api => ref.read(apiProvider);
+  int _request = 0;
+  final _memory = GardenReadMemory<Plant>();
 
   @override
   Future<List<Plant>> build() {
     final userId = ref.watch(
       authProvider.select((auth) => auth is AuthLoggedIn ? auth.user.id : null),
     );
-    return userId == null ? Future.value([]) : _fetch();
+    final revision = _request = _memory.begin(
+      userId == null ? null : '${_api.sessionRevision}:$userId',
+    );
+    return userId == null ? Future.value([]) : _fetch(revision);
   }
 
   String? get _userId {
@@ -29,25 +36,42 @@ class PlantsNotifier extends AsyncNotifier<List<Plant>> {
     return auth is AuthLoggedIn ? auth.user.id : null;
   }
 
-  Future<List<Plant>> _fetch() async {
+  Future<List<Plant>> _fetch(int revision) async {
     final userId = _userId;
     if (userId == null) return [];
-    final res = await _api.dio.get('/api/plants');
-    final plants = (res.data['plants'] as List)
-        .map((e) => Plant.fromJson(e as Map<String, dynamic>))
-        .toList();
-    if (!ref.mounted || _userId != userId) return [];
-    await PushService.instance.syncReminders(plants);
+    final plants = await _memory.read(
+      ticket: revision,
+      transient: isTemporaryReadError,
+      request: () async {
+        final res = await _api.dio.get('/api/plants');
+        return (res.data['plants'] as List)
+            .map((e) => Plant.fromJson(e as Map<String, dynamic>))
+            .toList();
+      },
+    );
+    if (!ref.mounted || _userId != userId || revision != _request) return [];
+    // A stale snapshot must never re-arm last session's notification cycles.
+    if (plants is! GardenView<Plant> || !plants.stale) {
+      await PushService.instance.syncReminders(plants);
+    }
+    if (!ref.mounted || _userId != userId || revision != _request) return [];
     return plants;
   }
 
   Future<void> reload() async {
     final userId = _userId;
+    final revision = _request = _memory.begin(
+      userId == null ? null : '${_api.sessionRevision}:$userId',
+    );
     try {
-      final plants = await _fetch();
-      if (ref.mounted && userId == _userId) state = AsyncData(plants);
+      final plants = await _fetch(revision);
+      if (ref.mounted && revision == _request && userId == _userId) {
+        state = AsyncData(plants);
+      }
     } catch (error, stack) {
-      if (ref.mounted && userId == _userId) state = AsyncError(error, stack);
+      if (ref.mounted && revision == _request && userId == _userId) {
+        state = AsyncError(error, stack);
+      }
       rethrow;
     }
   }
@@ -77,26 +101,52 @@ class PlantsNotifier extends AsyncNotifier<List<Plant>> {
       'location': location,
       'origin': origin,
       if (stage != null) 'stage': stage,
-      if (plantedAt != null) 'plantedAt': plantedAt.toIso8601String(),
+      if (plantedAt != null) 'plantedAt': plantedAt.toUtc().toIso8601String(),
       if (growthGoal != null && growthGoal.isNotEmpty) 'growthGoal': growthGoal,
       if (photo != null) 'photo': photo,
       if (care != null) 'care': jsonEncode(care),
     });
     final res = await _api.dio.post('/api/plants', data: form);
+    if (photo != null && ref.mounted) ref.invalidate(scanQuotaProvider);
     await _reloadAfterMutation();
     return Plant.fromJson(res.data['plant'] as Map<String, dynamic>);
   }
 
-  Future<void> water(String plantId) async {
-    await _api.dio.post('/api/plants/$plantId/water');
-    await _reloadAfterMutation();
-    ref.invalidate(plantDetailsProvider(plantId));
-  }
+  Future<void> water(
+    String plantId, {
+    DateTime? observed,
+    bool guard = false,
+  }) => _markCare(plantId, 'water', observed, guard);
 
-  Future<void> fertilize(String plantId) async {
-    await _api.dio.post('/api/plants/$plantId/fertilize');
+  Future<void> fertilize(
+    String plantId, {
+    DateTime? observed,
+    bool guard = false,
+  }) => _markCare(plantId, 'fertilize', observed, guard);
+
+  Future<void> _markCare(
+    String id,
+    String action,
+    DateTime? observed,
+    bool guard,
+  ) async {
+    try {
+      await _api.dio.post(
+        '/api/plants/$id/$action',
+        // The original server expects an unguarded mutation. Never retry writes.
+        data: guard && _api.dio.options.baseUrl != ApiConfig.originalServer
+            ? {'observedAt': observed?.toUtc().toIso8601String()}
+            : null,
+      );
+    } on DioException catch (error) {
+      if (ref.mounted &&
+          (isTemporaryReadError(error) || error.response?.statusCode == 409)) {
+        ref.invalidate(plantDetailsProvider(id));
+      }
+      rethrow;
+    }
     await _reloadAfterMutation();
-    ref.invalidate(plantDetailsProvider(plantId));
+    if (ref.mounted) ref.invalidate(plantDetailsProvider(id));
   }
 
   Future<void> snooze(String plantId, String type, {int days = 1}) async {
@@ -105,13 +155,13 @@ class PlantsNotifier extends AsyncNotifier<List<Plant>> {
       data: {'type': type, 'days': days},
     );
     await _reloadAfterMutation();
-    ref.invalidate(plantDetailsProvider(plantId));
+    if (ref.mounted) ref.invalidate(plantDetailsProvider(plantId));
   }
 
   Future<void> updatePlant(String plantId, Map<String, dynamic> data) async {
     await _api.dio.patch('/api/plants/$plantId', data: data);
     await _reloadAfterMutation();
-    ref.invalidate(plantDetailsProvider(plantId));
+    if (ref.mounted) ref.invalidate(plantDetailsProvider(plantId));
   }
 
   Future<void> addJournal(
@@ -131,12 +181,13 @@ class PlantsNotifier extends AsyncNotifier<List<Plant>> {
       }),
     );
     await _reloadAfterMutation();
-    ref.invalidate(plantDetailsProvider(plantId));
-    ref.invalidate(scanQuotaProvider);
+    if (ref.mounted) ref.invalidate(plantDetailsProvider(plantId));
+    if (ref.mounted) ref.invalidate(scanQuotaProvider);
   }
 
   Future<int> waterAll() async {
     final res = await _api.dio.post('/api/plants/water-all');
+    if (ref.mounted) ref.invalidate(plantDetailsProvider);
     await _reloadAfterMutation();
     return (res.data['watered'] ?? 0) as int;
   }
@@ -159,8 +210,8 @@ class PlantsNotifier extends AsyncNotifier<List<Plant>> {
     });
     final res = await _api.dio.post('/api/plants/$plantId/checkup', data: form);
     await _reloadAfterMutation();
-    ref.invalidate(plantDetailsProvider(plantId));
-    ref.invalidate(scanQuotaProvider);
+    if (ref.mounted) ref.invalidate(plantDetailsProvider(plantId));
+    if (ref.mounted) ref.invalidate(scanQuotaProvider);
     return res.data as Map<String, dynamic>;
   }
 }

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/api.dart';
+import '../core/config.dart';
 import '../providers/auth_provider.dart';
 
 class AuthScreen extends ConsumerStatefulWidget {
@@ -89,6 +90,14 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                     style: theme.textTheme.bodyMedium,
                     textAlign: TextAlign.center,
                   ),
+                  if (ApiConfig.isOriginal) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      'Оригинальный сервер Sprout AI. После входа изменения сохраняются в вашем настоящем саду.',
+                      style: theme.textTheme.bodySmall,
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
                   const SizedBox(height: 36),
                   if (!_isLogin) ...[
                     TextFormField(

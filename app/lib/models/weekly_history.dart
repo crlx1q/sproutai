@@ -1,3 +1,4 @@
+import '../core/sprout_core.dart';
 import 'models.dart';
 
 class PlantWeek {
@@ -46,40 +47,29 @@ List<PlantWeek> buildWeeklyHistory(
   List<JournalEntry> journal, {
   DateTime? now,
 }) {
-  final clock = (now ?? DateTime.now()).toUtc();
-  final ordered =
-      journal.where((entry) => !entry.createdAt.isAfter(clock)).toList()
-        ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
-  var start =
-      (plant.createdAt ?? (ordered.isEmpty ? clock : ordered.first.createdAt))
-          .toUtc();
-  if (start.isAfter(clock)) start = clock;
-  if (ordered.isNotEmpty && ordered.first.createdAt.isBefore(start)) {
-    start = ordered.first.createdAt.toUtc();
-  }
-  const week = Duration(days: 7);
-  final current = clock.difference(start).inMilliseconds ~/ week.inMilliseconds;
-  return List.generate(current + 1, (index) {
-    final from = start.add(week * index);
-    final until = from.add(week);
-    final entries = ordered
-        .where(
-          (entry) =>
-              !entry.createdAt.isBefore(from) &&
-              entry.createdAt.isBefore(until),
-        )
-        .toList();
-    final hasPhoto = entries.any((entry) => entry.photoUrl?.isNotEmpty == true);
+  final weeks = SproutCore.call<List>('weeks', {
+    'now': (now ?? DateTime.now()).millisecondsSinceEpoch,
+    'start': plant.createdAt?.millisecondsSinceEpoch,
+    'notes': true,
+    'entries': [
+      for (final item in journal)
+        [
+          item.createdAt.millisecondsSinceEpoch,
+          item.photoUrl?.isNotEmpty == true,
+        ],
+    ],
+  });
+  return List.generate(weeks.length, (index) {
+    final row = weeks[index] as List;
     return PlantWeek(
-      weekStart: from,
-      weekEnd: until,
       weekNumber: index + 1,
-      status: hasPhoto
-          ? 'recorded'
-          : index == current
-          ? 'upcoming'
-          : 'missed',
-      entries: entries,
+      weekStart: DateTime.fromMillisecondsSinceEpoch(
+        row[0] as int,
+        isUtc: true,
+      ),
+      weekEnd: DateTime.fromMillisecondsSinceEpoch(row[1] as int, isUtc: true),
+      status: row[2] as String,
+      entries: [for (final i in (row[3] as List).cast<int>()) journal[i]],
     );
   });
 }

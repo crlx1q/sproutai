@@ -29,13 +29,14 @@ function line(label, value) {
 export function printBanner(port) {
   const g = c.brightGreen;
   const url = (host) => `${c.cyan}http://${host}:${port}${c.reset}`;
-  const lans = lanAddresses();
+  const bind = process.env.HOST || '0.0.0.0';
+  const lans = bind === '0.0.0.0' ? lanAddresses() : [];
 
   const rows = [
     '',
-    `${g}      🌱  S P R O U T   A I${c.reset}   ${c.dim}v1.0.0${c.reset}`,
+    `${g}      🌱  S P R O U T   A I${c.reset}   ${c.dim}v2.1.1${c.reset}`,
     `${c.gray}┌────────────────────────────────────────────┐${c.reset}`,
-    line('Статус', `${g}● онлайн${c.reset}  ${c.dim}(0.0.0.0:${port})${c.reset}`),
+    line('Статус', `${g}● онлайн${c.reset}  ${c.dim}(${bind}:${port})${c.reset}`),
     line('Локально', url('localhost')),
     ...lans.map((ip) => line('В сети', `${url(ip)}  ${c.dim}← для телефона${c.reset}`)),
     line('Лендинг', url('localhost') + c.gray + '/' + c.reset),
@@ -44,7 +45,7 @@ export function printBanner(port) {
     `${c.gray}└────────────────────────────────────────────┘${c.reset}`,
     lans.length
       ? `${c.dim}   flutter run --dart-define=API_URL=http://${lans[0]}:${port}${c.reset}`
-      : `${c.yellow}   Сетевые интерфейсы не найдены — доступен только localhost${c.reset}`,
+      : `${c.yellow}   Без автоматического доступа по локальной сети${c.reset}`,
     '',
   ];
   console.log(rows.join('\n'));

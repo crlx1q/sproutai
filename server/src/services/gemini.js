@@ -2,11 +2,24 @@ import { GoogleGenAI, Type } from '@google/genai';
 import { config } from '../config.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { uploadsDir } from '../utils/upload.js';
 import { reconcileHealth } from '../utils/healthAnalysis.js';
 export { reconcileHealth } from '../utils/healthAnalysis.js';
 
 let ai;
+
+// The single I/O boundary for inference. Tests replace this method locally,
+// never the image processing, Rust normalization, metering or persistence.
+export const modelGateway = {
+  async generate(request) {
+    ai ||= new GoogleGenAI({
+      apiKey: config.geminiApiKey,
+      // Finish before the app's receive timeout; SDK defaults can otherwise retry five times.
+      httpOptions: { timeout: 45000, retryOptions: { attempts: 1 } },
+    });
+    return ai.models.generateContent(request);
+  },
+};
 
 export const GROWTH_STAGES = ['seed', 'sprout', 'seedling', 'growing', 'mature', 'flowering'];
 
@@ -104,7 +117,6 @@ async function previousPhotoBytes(photoUrl) {
   if (typeof photoUrl !== 'string') return null;
   try {
     if (/^\/uploads\/[a-zA-Z0-9-]+\.jpg$/.test(photoUrl)) {
-      const uploadsDir = fileURLToPath(new URL('../../uploads/', import.meta.url));
       const file = path.join(uploadsDir, path.basename(photoUrl));
       const info = await fs.stat(file);
       return info.size <= 6 * 1024 * 1024 ? await fs.readFile(file) : null;
@@ -175,12 +187,7 @@ export async function analyzePlantImage(
   }
   if (careEvents) parts.push({ text: `Отмеченный пользователем уход (не доказывает выздоровление): ${JSON.stringify(careEvents)}.` });
 
-  ai ||= new GoogleGenAI({
-    apiKey: config.geminiApiKey,
-    // Finish before the app's receive timeout; SDK defaults can otherwise retry five times.
-    httpOptions: { timeout: 45000, retryOptions: { attempts: 1 } },
-  });
-  const response = await ai.models.generateContent({
+  const response = await modelGateway.generate({
     model: config.geminiModel,
     contents: [{ role: 'user', parts }],
     config: {

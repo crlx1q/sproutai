@@ -4,6 +4,7 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 
+import '../core/sprout_core.dart';
 import '../core/api.dart';
 import '../models/models.dart';
 import 'notifications.dart';
@@ -20,12 +21,12 @@ bool shouldUseServerReminders({
   required String? token,
   required String? registeredToken,
   required bool? serverPushEnabled,
-}) =>
-    firebaseReady &&
-    hasPermission &&
-    token != null &&
-    registeredToken == token &&
-    serverPushEnabled == true;
+}) => SproutCore.call<bool>('remoteDecision', {
+  'ready': firebaseReady,
+  'permitted': hasPermission,
+  'registered': token != null && token.isNotEmpty && registeredToken == token,
+  'enabled': serverPushEnabled == true,
+});
 
 class PushService {
   PushService._();
@@ -49,7 +50,11 @@ class PushService {
   bool get isReady => _ready;
 
   Future<void> init() async {
-    if (_ready || kIsWeb) return;
+    if (_ready ||
+        kIsWeb ||
+        const bool.fromEnvironment('SPROUT_LOCAL_NOTIFICATIONS')) {
+      return;
+    }
     var work = _initializing;
     if (work == null) {
       late final Future<void> startup;

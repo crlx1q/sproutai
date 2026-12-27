@@ -3,8 +3,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
+import '../models/garden_agenda.dart';
 import '../core/api.dart';
-import '../core/theme.dart';
+import '../core/garden_read.dart';
+import '../widgets/connection_notice.dart';
 import '../models/models.dart';
 import '../models/weekly_history.dart';
 import '../providers/auth_provider.dart';
@@ -19,20 +21,46 @@ class HomeScreen extends ConsumerWidget {
     final theme = Theme.of(context);
     final auth = ref.watch(authProvider);
     final plantsAsync = ref.watch(plantsProvider);
-    final userName = auth is AuthLoggedIn ? auth.user.name : '';
+    final current = plantsAsync.value;
+    final cached = current is GardenView<Plant> && current.stale
+        ? current
+        : null;
+    Future<void> retry() async {
+      try {
+        await ref.read(plantsProvider.notifier).reload();
+      } catch (_) {
+        // AsyncError is already visible. A refresh failure is not an uncaught UI action.
+      }
+    }
+
+    final userName = auth is AuthLoggedIn ? auth.user.name.trim() : '';
+    // Never present an unverified, loading or stale schedule as actionable.
+    final agenda =
+        cached == null &&
+            !plantsAsync.hasError &&
+            !plantsAsync.isLoading &&
+            current != null &&
+            current.isNotEmpty
+        ? GardenAgenda(current)
+        : null;
 
     return Scaffold(
-      floatingActionButton: FloatingActionButton(
-        backgroundColor: theme.colorScheme.primary,
-        foregroundColor: theme.colorScheme.onPrimary,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        onPressed: () => context.push('/add-plant'),
-        child: const Icon(Icons.add, size: 28),
-      ),
+      floatingActionButton: agenda == null
+          ? null
+          : FloatingActionButton(
+              backgroundColor: theme.colorScheme.primary,
+              foregroundColor: theme.colorScheme.onPrimary,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+              ),
+              tooltip: 'Добавить растение',
+              onPressed: () => context.push('/add-plant'),
+              child: const Icon(Icons.add, size: 28),
+            ),
       body: SafeArea(
         child: RefreshIndicator(
           color: theme.colorScheme.primary,
-          onRefresh: () => ref.read(plantsProvider.notifier).reload(),
+          onRefresh: retry,
           child: CustomScrollView(
             physics: const AlwaysScrollableScrollPhysics(),
             slivers: [
@@ -43,25 +71,42 @@ class HomeScreen extends ConsumerWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Привет, $userName! 👋',
+                        userName.isEmpty ? 'Ваш сад' : 'Привет, $userName!',
                         style: theme.textTheme.displayLarge?.copyWith(
                           fontSize: 32,
+                          fontFamilyFallback: const [
+                            'NotoSans',
+                            'Noto Color Emoji',
+                            'Apple Color Emoji',
+                          ],
                         ),
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        _subtitle(plantsAsync.value),
+                        cached != null
+                            ? 'Последний доступный снимок сада.'
+                            : plantsAsync.isLoading
+                            ? 'Загружаем ваш сад…'
+                            : plantsAsync.hasError
+                            ? 'Сад пока недоступен.'
+                            : (agenda == null
+                                  ? 'Добавьте первое растение — начнём заботиться.'
+                                  : agenda.actions > 0
+                                  ? 'На сегодня есть задачи по уходу.'
+                                  : 'Сегодня задач по расписанию нет.'),
                         style: theme.textTheme.bodyMedium,
                       ),
                       const SizedBox(height: 24),
-                      if (plantsAsync.hasValue)
-                        _TasksCard(plants: plantsAsync.value ?? const [])
-                      else
-                        Text(
-                          plantsAsync.isLoading
-                              ? 'Загружаем задачи…'
-                              : 'Не удалось обновить задачи. Потяните вниз для повтора.',
-                        ),
+                      if (cached != null)
+                        ConnectionNotice(
+                          cached: true,
+                          title: 'Сад без связи',
+                          message:
+                              'Данные на ${DateFormat('d MMM, HH:mm', 'ru').format(cached.checkedAt.toLocal())}. Обновите сад перед отметкой ухода.',
+                          onRetry: retry,
+                        )
+                      else if (agenda != null)
+                        _TasksCard(agenda: agenda),
                       const SizedBox(height: 30),
                       SectionHeader(
                         title: 'Мой сад',
@@ -88,14 +133,22 @@ class HomeScreen extends ConsumerWidget {
                   child: Center(
                     child: Padding(
                       padding: const EdgeInsets.all(32),
-                      child: Text(
-                        apiErrorMessage(e),
-                        textAlign: TextAlign.center,
+                      child: ConnectionNotice(
+                        title: 'Не удалось открыть сад',
+                        message: apiErrorMessage(e),
+                        onRetry: retry,
                       ),
                     ),
                   ),
                 ),
-                data: (plants) => plants.isEmpty
+                data: (plants) => plants.isEmpty && cached != null
+                    ? const SliverToBoxAdapter(
+                        child: Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 20),
+                          child: Text('При последней проверке сад был пуст.'),
+                        ),
+                      )
+                    : plants.isEmpty
                     ? const SliverToBoxAdapter(child: _EmptyJungle())
                     : SliverPadding(
                         padding: const EdgeInsets.fromLTRB(20, 0, 20, 100),
@@ -103,8 +156,14 @@ class HomeScreen extends ConsumerWidget {
                           gridDelegate:
                               SliverGridDelegateWithMaxCrossAxisExtent(
                                 maxCrossAxisExtent:
-                                    MediaQuery.textScalerOf(context).scale(1) >
-                                        1.5
+                                    MediaQuery.sizeOf(context).width < 380 ||
+                                        (plants.length == 1 &&
+                                            MediaQuery.sizeOf(context).width <
+                                                620) ||
+                                        MediaQuery.textScalerOf(
+                                              context,
+                                            ).scale(1) >
+                                            1.5
                                     ? 600
                                     : 260,
                                 mainAxisSpacing: 16,
@@ -131,24 +190,12 @@ class HomeScreen extends ConsumerWidget {
       ),
     );
   }
-
-  String _subtitle(List<Plant>? plants) {
-    if (plants == null || plants.isEmpty) {
-      return 'Добавьте первое растение — начнём заботиться.';
-    }
-    final pending = plants.any(
-      (p) => p.needsWater || p.needsFertilizer || p.needsCheckup,
-    );
-    return pending
-        ? 'Есть задачи по уходу и новые фото.'
-        : 'Сегодня задач по расписанию нет.';
-  }
 }
 
 class _TasksCard extends ConsumerStatefulWidget {
-  const _TasksCard({required this.plants});
+  const _TasksCard({required this.agenda});
 
-  final List<Plant> plants;
+  final GardenAgenda agenda;
 
   @override
   ConsumerState<_TasksCard> createState() => _TasksCardState();
@@ -156,15 +203,18 @@ class _TasksCard extends ConsumerStatefulWidget {
 
 class _TasksCardState extends ConsumerState<_TasksCard> {
   bool _watering = false;
+  bool _expanded = false;
+  CareGroup _selected = CareGroup.all;
 
   @override
   Widget build(BuildContext context) {
-    final thirsty = widget.plants.where((p) => p.needsWater).toList();
-    final pending = widget.plants
-        .where((p) => p.needsWater || p.needsFertilizer || p.needsCheckup)
-        .toList();
+    final agenda = widget.agenda;
+    final active = agenda.count(_selected) == 0 ? CareGroup.all : _selected;
+    final all = agenda.plants(active);
+    final shown = _expanded ? all : all.take(3);
+    final thirsty = agenda.plants(CareGroup.water);
+    final pending = agenda.plants(CareGroup.all);
     final theme = Theme.of(context);
-
     return SoftCard(
       color: theme.colorScheme.secondaryContainer,
       padding: const EdgeInsets.all(20),
@@ -181,7 +231,7 @@ class _TasksCardState extends ConsumerState<_TasksCard> {
                   shape: BoxShape.circle,
                 ),
                 child: Icon(
-                  thirsty.isEmpty ? Icons.check : Icons.water_drop_outlined,
+                  pending.isEmpty ? Icons.done : Icons.event_note_outlined,
                   color: theme.colorScheme.secondary,
                 ),
               ),
@@ -202,20 +252,53 @@ class _TasksCardState extends ConsumerState<_TasksCard> {
                     Text(
                       pending.isEmpty
                           ? 'Задач пока нет'
-                          : '${pending.length} ${_plural(pending.length)} ждут внимания',
+                          : '${pending.length} ${_plural(pending.length)} внимания',
                       style: theme.textTheme.titleLarge?.copyWith(fontSize: 21),
                     ),
-                    if (pending.isNotEmpty)
-                      Text(
-                        'Полив, подкормка и контрольное фото',
-                        style: theme.textTheme.bodyMedium,
-                      ),
                   ],
                 ),
               ),
             ],
           ),
-          for (final plant in pending)
+          if (pending.isNotEmpty &&
+              CareGroup.values
+                      .skip(1)
+                      .where((g) => agenda.count(g) > 0)
+                      .length >
+                  1) ...[
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 2,
+              children: [
+                for (final g in CareGroup.values)
+                  if (agenda.count(g) > 0)
+                    ChoiceChip(
+                      key: ValueKey('care-filter-${g.name}'),
+                      label: Text('${g.title} · ${agenda.count(g)}'),
+                      selected: active == g,
+                      showCheckmark: false,
+                      selectedColor: theme.colorScheme.primary,
+                      backgroundColor: theme.colorScheme.surface,
+                      labelStyle: theme.textTheme.labelLarge?.copyWith(
+                        color: active == g
+                            ? theme.colorScheme.onPrimary
+                            : theme.colorScheme.onSurface,
+                      ),
+                      side: BorderSide(
+                        color: active == g
+                            ? theme.colorScheme.primary
+                            : theme.colorScheme.outlineVariant,
+                      ),
+                      onSelected: (_) => setState(() {
+                        _selected = g;
+                        _expanded = false;
+                      }),
+                    ),
+              ],
+            ),
+          ],
+          for (final plant in shown)
             ListTile(
               contentPadding: EdgeInsets.zero,
               title: Text(
@@ -233,7 +316,18 @@ class _TasksCardState extends ConsumerState<_TasksCard> {
               trailing: const Icon(Icons.chevron_right),
               onTap: () => context.push('/plant/${plant.id}'),
             ),
-          if (thirsty.isNotEmpty)
+          if (all.length > 3)
+            TextButton(
+              key: const ValueKey('agenda-expand'),
+              onPressed: () => setState(() => _expanded = !_expanded),
+              child: Text(
+                _expanded
+                    ? 'Свернуть список'
+                    : 'Показать ещё: ${all.length - 3}',
+              ),
+            ),
+          if (thirsty.isNotEmpty &&
+              (active == CareGroup.all || active == CareGroup.water))
             FilledButton(
               style: FilledButton.styleFrom(
                 minimumSize: const Size(0, 46),
@@ -249,7 +343,13 @@ class _TasksCardState extends ConsumerState<_TasksCard> {
                             .waterAll();
                         if (context.mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('Полито растений: $n 💧')),
+                            SnackBar(
+                              content: Text(
+                                n == 0
+                                    ? 'Сейчас полив не требуется'
+                                    : 'Полито растений: $n 💧',
+                              ),
+                            ),
                           );
                         }
                       } catch (error) {
@@ -263,7 +363,11 @@ class _TasksCardState extends ConsumerState<_TasksCard> {
                       }
                     },
               child: Text(
-                _watering ? 'Отмечаем…' : 'Я полил(а) все: ${thirsty.length}',
+                _watering
+                    ? 'Отмечаем…'
+                    : (thirsty.length == 1
+                          ? 'Отметить полив'
+                          : 'Отметить полив · ${thirsty.length}'),
               ),
             ),
         ],
@@ -272,11 +376,11 @@ class _TasksCardState extends ConsumerState<_TasksCard> {
   }
 
   String _plural(int n) {
-    if (n % 10 == 1 && n % 100 != 11) return 'растение';
+    if (n % 10 == 1 && n % 100 != 11) return 'растение ждёт';
     if ([2, 3, 4].contains(n % 10) && ![12, 13, 14].contains(n % 100)) {
-      return 'растения';
+      return 'растения ждут';
     }
-    return 'растений';
+    return 'растений ждут';
   }
 }
 
@@ -310,7 +414,11 @@ class _PlantCard extends StatelessWidget {
                   right: 8,
                   child: Align(
                     alignment: Alignment.topLeft,
-                    child: StatusChip(status: plant.healthStatus),
+                    child: StatusChip(
+                      status: plant.hasHealthObservation
+                          ? plant.healthStatus
+                          : 'unchecked',
+                    ),
                   ),
                 ),
               ],
@@ -348,8 +456,8 @@ class _PlantCard extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
             decoration: BoxDecoration(
               color: plant.needsWater
-                  ? AppColors.terracottaContainer
-                  : AppColors.surfaceContainerLow,
+                  ? theme.colorScheme.errorContainer
+                  : theme.colorScheme.surfaceContainerHigh,
               borderRadius: BorderRadius.circular(10),
             ),
             child: Row(
@@ -359,8 +467,8 @@ class _PlantCard extends StatelessWidget {
                   Icons.water_drop_outlined,
                   size: 13,
                   color: plant.needsWater
-                      ? AppColors.terracotta
-                      : AppColors.outline,
+                      ? theme.colorScheme.onErrorContainer
+                      : theme.colorScheme.onSurfaceVariant,
                 ),
                 const SizedBox(width: 4),
                 Flexible(
@@ -370,8 +478,8 @@ class _PlantCard extends StatelessWidget {
                       fontSize: 11,
                       fontWeight: FontWeight.w500,
                       color: plant.needsWater
-                          ? AppColors.terracotta
-                          : AppColors.onSurfaceVariant,
+                          ? theme.colorScheme.onErrorContainer
+                          : theme.colorScheme.onSurfaceVariant,
                     ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -386,11 +494,11 @@ class _PlantCard extends StatelessWidget {
   }
 
   String _wateredLabel(DateTime? d) {
-    if (d == null) return 'Полив: неизвестно';
-    final days = DateTime.now().difference(d).inDays;
+    if (d == null) return 'Полив ещё не отмечен';
+    final days = localDayDistance(d, DateTime.now());
     if (days == 0) return 'Полит: сегодня';
     if (days == 1) return 'Полит: вчера';
-    return 'Полит: ${DateFormat('d MMM', 'ru').format(d)}';
+    return 'Полит: ${DateFormat('d MMM', 'ru').format(d.toLocal())}';
   }
 }
 
@@ -407,23 +515,33 @@ class _EmptyJungle extends StatelessWidget {
           Container(
             width: 120,
             height: 120,
-            decoration: const BoxDecoration(
-              color: AppColors.mintSoft,
+            decoration: BoxDecoration(
+              color: theme.colorScheme.secondaryContainer,
               shape: BoxShape.circle,
             ),
-            child: const Icon(
+            child: Icon(
               Icons.local_florist_outlined,
               size: 54,
-              color: AppColors.secondary,
+              color: theme.colorScheme.onSecondaryContainer,
             ),
           ),
           const SizedBox(height: 24),
-          Text('В саду пока пусто', style: theme.textTheme.headlineMedium),
+          Text(
+            'В саду пока пусто',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.headlineMedium,
+          ),
           const SizedBox(height: 10),
           Text(
-            'Добавьте первое растение вручную или отсканируйте его камерой — Sprout AI сам определит вид.',
+            'Добавьте растение, чтобы видеть здесь его расписание и историю ухода.',
             style: theme.textTheme.bodyMedium,
             textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 20),
+          FilledButton.icon(
+            icon: const Icon(Icons.add),
+            label: const Text('Добавить растение'),
+            onPressed: () => context.push('/add-plant'),
           ),
         ],
       ),

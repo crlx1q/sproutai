@@ -1,3 +1,5 @@
+import '../core/sprout_core.dart';
+
 class User {
   User({
     required this.id,
@@ -19,8 +21,11 @@ class User {
   final int scansUsed;
   final DateTime? proUntil;
 
-  bool get isPro =>
-      plan == 'pro' && (proUntil == null || proUntil!.isAfter(DateTime.now()));
+  bool get isPro => SproutCore.call<bool>('pro', {
+    'plan': plan,
+    'until': proUntil?.millisecondsSinceEpoch,
+    'now': DateTime.now().millisecondsSinceEpoch,
+  });
 
   factory User.fromJson(Map<String, dynamic> json) => User(
     id: json['id'] as String,
@@ -30,7 +35,10 @@ class User {
     plan: (json['plan'] ?? 'free') as String,
     role: (json['role'] ?? 'user') as String,
     scansUsed: (json['scansUsed'] as num?)?.toInt() ?? 0,
-    proUntil: DateTime.tryParse(json['proUntil']?.toString() ?? ''),
+    proUntil: json['proUntil'] == null
+        ? null
+        : DateTime.tryParse(json['proUntil'].toString()) ??
+              DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
   );
 }
 
@@ -51,22 +59,17 @@ class PlantCare {
   final String temperature;
   final int checkupIntervalDays;
 
-  factory PlantCare.fromJson(Map<String, dynamic>? json) => PlantCare(
-    wateringIntervalDays:
-        ((json?['wateringIntervalDays'] as num?)?.toInt() ?? 7).clamp(1, 365),
-    waterAmountMl: ((json?['waterAmountMl'] as num?)?.toInt() ?? 250).clamp(
-      1,
-      10000,
-    ),
-    light: (json?['light'] ?? 'Непрямой свет') as String,
-    fertilizerIntervalDays:
-        ((json?['fertilizerIntervalDays'] as num?)?.toInt() ?? 30).clamp(
-          1,
-          365,
-        ),
-    temperature: (json?['temperature'] ?? '18-24°C') as String,
-    checkupIntervalDays: (json?['checkupIntervalDays'] as num?)?.toInt() ?? 7,
-  );
+  factory PlantCare.fromJson(Map<String, dynamic>? json) {
+    final rule = SproutCore.call<Map>('care', json);
+    return PlantCare(
+      wateringIntervalDays: rule['wateringIntervalDays'] as int,
+      waterAmountMl: rule['waterAmountMl'] as int,
+      light: rule['light'] as String,
+      fertilizerIntervalDays: rule['fertilizerIntervalDays'] as int,
+      temperature: rule['temperature'] as String,
+      checkupIntervalDays: rule['checkupIntervalDays'] as int,
+    );
+  }
 
   Map<String, dynamic> toJson() => {
     'wateringIntervalDays': wateringIntervalDays,
@@ -95,16 +98,21 @@ class Diagnosis {
   final List<String> treatmentPlan;
   final DateTime? scannedAt;
 
-  factory Diagnosis.fromJson(Map<String, dynamic> json) => Diagnosis(
-    isHealthy: (json['isHealthy'] ?? true) as bool,
-    title: (json['title'] ?? '') as String,
-    description: (json['description'] ?? '') as String,
-    confidence: ((json['confidence'] ?? 0) as num).toDouble(),
-    treatmentPlan: ((json['treatmentPlan'] ?? []) as List).cast<String>(),
-    scannedAt: json['scannedAt'] != null
-        ? DateTime.tryParse(json['scannedAt'] as String)
-        : null,
-  );
+  factory Diagnosis.fromJson(Map<String, dynamic> json) {
+    final result = SproutCore.call<Map>('diagnosis', {
+      'isHealthy': json['isHealthy'],
+      'diagnosis': json,
+      'treatmentPlan': json['treatmentPlan'],
+    });
+    return Diagnosis(
+      isHealthy: result['isHealthy'] as bool,
+      title: result['title'] as String,
+      description: result['description'] as String,
+      confidence: (result['confidence'] as num).toDouble(),
+      treatmentPlan: (result['treatmentPlan'] as List).cast<String>(),
+      scannedAt: DateTime.tryParse(json['scannedAt']?.toString() ?? ''),
+    );
+  }
 }
 
 class Plant {
@@ -167,6 +175,11 @@ class Plant {
   final Map<String, bool> reminderEnabled;
 
   bool isReminderEnabled(String type) => reminderEnabled[type] ?? true;
+
+  // Defaults (thriving/90) are not observations for a newly added plant.
+  // Prior trends/score preserve genuine historical results in older records.
+  bool get hasHealthObservation => lastDiagnosis != null || lastCheckupAt != null ||
+      previousHealthScore != null || healthTrend != null;
 
   bool get isGrown => origin == 'grown';
 
@@ -352,7 +365,10 @@ class ScanOutcome {
   final int? scansRemaining;
 
   factory ScanOutcome.fromJson(Map<String, dynamic> json) {
-    final result = json['result'] as Map<String, dynamic>;
+    final result = SproutCore.call<Map<String, dynamic>>(
+      'analysis',
+      json['result'],
+    );
     final diagnosis = (result['diagnosis'] ?? {}) as Map<String, dynamic>;
     return ScanOutcome(
       scanId: json['scanId'] as String,
@@ -370,7 +386,9 @@ class ScanOutcome {
         result['careAdvice'] as Map<String, dynamic>?,
       ),
       progressNote: (result['progressNote'] ?? '') as String,
-      scansRemaining: (json['quota']?['remaining']) as int?,
+      scansRemaining: json['quota'] is Map<String, dynamic>
+          ? ScanQuota.fromJson(json['quota']).remaining
+          : null,
     );
   }
 }
@@ -460,12 +478,18 @@ class ScanQuota {
   final int used;
   final int? remaining;
 
-  bool get isUnlimited => remaining == null;
+  bool get isUnlimited => plan == 'pro' && remaining == null;
 
-  factory ScanQuota.fromJson(Map<String, dynamic> json) => ScanQuota(
-    plan: (json['plan'] ?? 'free') as String,
-    limit: json['limit'] as int?,
-    used: (json['used'] ?? 0) as int,
-    remaining: json['remaining'] as int?,
-  );
+  factory ScanQuota.fromJson(Map<String, dynamic> json) {
+    final quota = SproutCore.call<Map>('quota', {
+      ...json,
+      'now': DateTime.now().millisecondsSinceEpoch,
+    });
+    return ScanQuota(
+      plan: quota['plan'] as String,
+      limit: quota['limit'] as int?,
+      used: quota['used'] as int,
+      remaining: quota['remaining'] as int?,
+    );
+  }
 }

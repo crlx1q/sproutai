@@ -6,6 +6,9 @@ import 'package:flutter/foundation.dart';
 /// Для реального устройства укажите IP компьютера или прод-домен:
 /// flutter run --dart-define=API_URL=http://192.168.1.10:3000
 class ApiConfig {
+  static const String originalServer = 'https://sproutai.crlx1q.com';
+  static bool get isOriginal => baseUrl == originalServer;
+
   static const String _override = String.fromEnvironment('API_URL');
 
   /// В debug-сборке (flutter run) по умолчанию — локальный сервер эмулятора
@@ -14,7 +17,7 @@ class ApiConfig {
   static String get baseUrl {
     if (_override.isNotEmpty) return _override;
     return kReleaseMode
-        ? 'https://sproutai.crlx1q.com'
+        ? originalServer
         : 'http://10.0.2.2:3000';
   }
 

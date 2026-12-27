@@ -9,6 +9,8 @@ import 'package:intl/intl.dart';
 import '../core/api.dart';
 import '../core/config.dart';
 import '../core/theme.dart';
+import '../core/sprout_core.dart';
+import '../widgets/connection_notice.dart';
 import '../models/models.dart';
 import '../providers/community_provider.dart';
 import '../widgets/common.dart';
@@ -27,6 +29,7 @@ class CommunityScreen extends ConsumerWidget {
         backgroundColor: scheme.primary,
         foregroundColor: scheme.onPrimary,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        tooltip: 'Новая публикация',
         onPressed: () => _createPost(context, ref),
         child: const Icon(Icons.edit_outlined),
       ),
@@ -40,12 +43,10 @@ class CommunityScreen extends ConsumerWidget {
             children: [
               Padding(
                 padding: const EdgeInsets.all(32),
-                child: Text(apiErrorMessage(e), textAlign: TextAlign.center),
-              ),
-              Center(
-                child: TextButton(
-                  onPressed: () => ref.invalidate(feedProvider),
-                  child: const Text('Повторить'),
+                child: ConnectionNotice(
+                  title: 'Лента недоступна',
+                  message: apiErrorMessage(e),
+                  onRetry: () => ref.read(feedProvider.notifier).reload(),
                 ),
               ),
             ],
@@ -128,7 +129,7 @@ class _CreatePostSheetState extends ConsumerState<_CreatePostSheet> {
       await ref
           .read(feedProvider.notifier)
           .createPost(
-            text: _text.text.trim(),
+            text: _text.text,
             image: _photo == null
                 ? null
                 : await MultipartFile.fromFile(
@@ -250,7 +251,7 @@ class _PostCard extends ConsumerWidget {
                 child: post.authorAvatarUrl == null
                     ? Text(
                         post.authorName.isNotEmpty
-                            ? post.authorName[0].toUpperCase()
+                            ? post.authorName.characters.first.toUpperCase()
                             : '?',
                         style: const TextStyle(
                           color: AppColors.primary,
@@ -266,7 +267,10 @@ class _PostCard extends ConsumerWidget {
                   children: [
                     Text(post.authorName, style: theme.textTheme.titleMedium),
                     Text(
-                      DateFormat('d MMMM, HH:mm', 'ru').format(post.createdAt),
+                      DateFormat(
+                        'd MMMM, HH:mm',
+                        'ru',
+                      ).format(post.createdAt.toLocal()),
                       style: theme.textTheme.labelSmall,
                     ),
                   ],
@@ -284,9 +288,11 @@ class _PostCard extends ConsumerWidget {
             PlantImage(url: post.imageUrl, height: 220, width: double.infinity),
           ],
           const SizedBox(height: 10),
-          Row(
+          Wrap(
+            spacing: 8,
             children: [
               _ActionChip(
+                help: post.likedByMe ? 'Убрать отметку «Нравится»' : 'Нравится',
                 icon: post.likedByMe ? Icons.favorite : Icons.favorite_border,
                 label: '${post.likesCount}',
                 color: post.likedByMe
@@ -295,8 +301,8 @@ class _PostCard extends ConsumerWidget {
                 onTap: () =>
                     ref.read(feedProvider.notifier).toggleLike(post.id),
               ),
-              const SizedBox(width: 10),
               _ActionChip(
+                help: 'Открыть комментарии',
                 icon: Icons.mode_comment_outlined,
                 label: '${post.commentsCount}',
                 color: theme.colorScheme.onSurfaceVariant,
@@ -325,41 +331,37 @@ class _PostCard extends ConsumerWidget {
 
 class _ActionChip extends StatelessWidget {
   const _ActionChip({
+    required this.help,
     required this.icon,
     required this.label,
     required this.color,
     required this.onTap,
   });
-
+  final String help;
   final IconData icon;
   final String label;
   final Color color;
   final VoidCallback onTap;
-
   @override
-  Widget build(BuildContext context) {
-    return InkWell(
+  Widget build(BuildContext context) => Tooltip(
+    message: help,
+    excludeFromSemantics: true,
+    child: Semantics(
+      button: true,
+      label: '$help: $label',
+      excludeSemantics: true,
       onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-        child: Row(
-          children: [
-            Icon(icon, size: 19, color: color),
-            const SizedBox(width: 5),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 13.5,
-                fontWeight: FontWeight.w600,
-                color: color,
-              ),
-            ),
-          ],
+      child: TextButton.icon(
+        onPressed: onTap,
+        style: TextButton.styleFrom(
+          minimumSize: const Size(48, 48),
+          foregroundColor: color,
         ),
+        icon: Icon(icon, size: 19),
+        label: Text(label),
       ),
-    );
-  }
+    ),
+  );
 }
 
 class _CommentsSheet extends ConsumerStatefulWidget {
@@ -382,8 +384,13 @@ class _CommentsSheetState extends ConsumerState<_CommentsSheet> {
   }
 
   Future<void> _send() async {
-    final text = _ctrl.text.trim();
-    if (text.isEmpty || _sending) return;
+    if (_sending) return;
+    final String text;
+    try {
+      text = SproutCore.call<String>('cleanText', _ctrl.text);
+    } on FormatException {
+      return;
+    }
     setState(() => _sending = true);
     try {
       final api = ref.read(apiProvider);
@@ -472,7 +479,8 @@ class _CommentsSheetState extends ConsumerState<_CommentsSheet> {
                                   backgroundColor: AppColors.secondaryContainer,
                                   child: Text(
                                     c.authorName.isNotEmpty
-                                        ? c.authorName[0].toUpperCase()
+                                        ? c.authorName.characters.first
+                                              .toUpperCase()
                                         : '?',
                                     style: const TextStyle(
                                       fontSize: 13,

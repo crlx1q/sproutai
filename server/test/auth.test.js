@@ -1,10 +1,13 @@
 import test from 'node:test';
+import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import jwt from 'jsonwebtoken';
 import { requireAuth } from '../src/middleware/auth.js';
 import { User } from '../src/models/User.js';
 import { config } from '../src/config.js';
 
+// Never sign a test token with a real key or require an operator's .env.
+config.jwtSecret = randomUUID();
 const subject = '507f1f77bcf86cd799439011';
 function request(token) {
   const req = { headers: token ? { authorization: `Bearer ${token}` } : {} };

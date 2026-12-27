@@ -1,0 +1,5 @@
+// Link the ABI into the Runner image for DynamicLibrary.process() in Dart.
+// Keep exactly these exported entry points alive with dead-code stripping.
+SPROUT_ARCHIVE[sdk=iphoneos*] = $(SRCROOT)/Rust/device.a
+SPROUT_ARCHIVE[sdk=iphonesimulator*] = $(SRCROOT)/Rust/simulator.a
+OTHER_LDFLAGS = $(inherited) -Wl,-u,_sprout_abi -Wl,-u,_sprout_alloc -Wl,-u,_sprout_run -Wl,-u,_sprout_free "$(SPROUT_ARCHIVE)"

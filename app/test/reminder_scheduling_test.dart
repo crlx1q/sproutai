@@ -240,6 +240,19 @@ void main() {
         ),
       ]);
       expect(pending, isEmpty);
+      final upcoming = plant(
+        first.id,
+        due: DateTime.now().toUtc().add(const Duration(days: 3)),
+        enabled: {'fertilizing': false, 'checkup': false},
+      );
+      await service.syncWateringReminders([upcoming]);
+      expect(schedules, 4);
+      pending.clear(); // Alarms lost after OS cleanup; not delivered yet.
+      await service.syncWateringReminders([upcoming]);
+      expect(schedules, 5);
+      expect(pending, hasLength(1));
+      await service.syncWateringReminders([upcoming]);
+      expect(schedules, 5);
       await service.cancelAll();
     },
   );

@@ -1,3 +1,4 @@
+import { core } from '../services/core.js';
 import { Router } from 'express';
 import { requireAuth, requireAdmin } from '../middleware/auth.js';
 import { User } from '../models/User.js';
@@ -7,13 +8,17 @@ import { Post } from '../models/Post.js';
 import { Comment } from '../models/Comment.js';
 
 const router = Router();
+router.param('id', (req, res, next, id) => {
+  if (!/^[a-f0-9]{24}$/i.test(id)) return res.status(400).json({ error: 'Некорректный идентификатор' });
+  next();
+});
 router.use(requireAuth, requireAdmin);
 
 router.get('/stats', async (req, res) => {
   const since = new Date(Date.now() - 30 * 86400000);
   const [users, proUsers, plants, scans, posts, regByDay, scansByDay] = await Promise.all([
     User.countDocuments(),
-    User.countDocuments({ plan: 'pro' }),
+    User.countDocuments({ plan: 'pro', $or: [{ proUntil: null }, { proUntil: { $gt: new Date() } }] }),
     Plant.countDocuments(),
     Scan.countDocuments(),
     Post.countDocuments(),
@@ -32,9 +37,10 @@ router.get('/stats', async (req, res) => {
 });
 
 router.get('/users', async (req, res) => {
-  const page = Math.max(1, parseInt(req.query.page || '1', 10));
+  const page = core('page', req.query.page);
   const limit = 25;
-  const q = (req.query.q || '').trim();
+  const q = typeof req.query.q === 'string'
+    ? req.query.q.trim().slice(0, 128).replace(/[.*+?^$\{\}()|[\]\\]/g, '\\$&') : '';
   const filter = q
     ? { $or: [{ email: { $regex: q, $options: 'i' } }, { name: { $regex: q, $options: 'i' } }] }
     : {};
@@ -63,14 +69,20 @@ router.patch('/users/:id', async (req, res) => {
     user.plan = plan;
     if (plan === 'free') user.proUntil = null;
   }
-  if (proUntil !== undefined) user.proUntil = proUntil ? new Date(proUntil) : null;
+  if (proUntil !== undefined && user.plan === 'pro') {
+    const expiry = proUntil ? new Date(proUntil) : null;
+    if (expiry && !Number.isFinite(expiry.getTime())) {
+      return res.status(400).json({ error: 'Некорректная дата окончания Pro' });
+    }
+    user.proUntil = expiry;
+  }
   if (typeof isBlocked === 'boolean' && user.role !== 'admin') user.isBlocked = isBlocked;
   await user.save();
   res.json({ user: { ...user.toPublic(), isBlocked: user.isBlocked } });
 });
 
 router.get('/scans', async (req, res) => {
-  const page = Math.max(1, parseInt(req.query.page || '1', 10));
+  const page = core('page', req.query.page);
   const limit = 25;
   const [scans, total] = await Promise.all([
     Scan.find().sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).populate('userId', 'email name'),
@@ -80,7 +92,7 @@ router.get('/scans', async (req, res) => {
 });
 
 router.get('/posts', async (req, res) => {
-  const page = Math.max(1, parseInt(req.query.page || '1', 10));
+  const page = core('page', req.query.page);
   const limit = 25;
   const [posts, total] = await Promise.all([
     Post.find().sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).populate('userId', 'email name'),

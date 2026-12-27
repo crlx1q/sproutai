@@ -1,3 +1,4 @@
+import { coreInfo } from './services/core.js';
 import express from 'express';
 import cors from 'cors';
 import path from 'path';
@@ -18,7 +19,7 @@ import { startReminderScheduler, getReminderSchedulerStatus, stopReminderSchedul
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.resolve(__dirname, '../public');
 
-const app = express();
+export const app = express();
 app.use(cors());
 app.use(express.json({ limit: '2mb' }));
 
@@ -27,6 +28,7 @@ app.use(express.static(publicDir));
 
 app.get('/api/health', (req, res) => res.json({
   ok: true,
+  engine: { name: 'sprout-core', ...coreInfo },
   ts: Date.now(),
   push: getPushStatus(),
   reminders: getReminderSchedulerStatus(),
@@ -41,15 +43,21 @@ app.use('/api/notifications', notificationsRoutes);
 app.get('/admin', (req, res) => res.sendFile(path.join(publicDir, 'admin', 'index.html')));
 
 app.use((err, req, res, next) => {
-  console.error('[error]', err);
+  if (res.headersSent) return next(err);
+  if (err?.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'Максимальный размер фото: 15 МБ' });
+  if (err?.type === 'entity.too.large') return res.status(413).json({ error: 'Слишком большой запрос' });
+  if (err?.type === 'entity.parse.failed' || err?.name === 'MulterError' || err?.name === 'ValidationError') {
+    return res.status(400).json({ error: 'Проверьте формат данных' });
+  }
+  console.error('[error]', err?.code || err?.name || 'unknown');
   res.status(500).json({ error: 'Внутренняя ошибка сервера' });
 });
 
-connectDb()
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) connectDb()
   .then(() => {
     initPush();
     startReminderScheduler();
-    const server = app.listen(config.port, '0.0.0.0', () => printBanner(config.port));
+    const server = app.listen(config.port, process.env.HOST || '0.0.0.0', () => printBanner(config.port));
     const shutdown = () => {
       stopReminderScheduler();
       server.close(() => process.exit(0));

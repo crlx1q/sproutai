@@ -1,3 +1,4 @@
+import { core } from './core.js';
 import { Plant } from '../models/Plant.js';
 import { Reminder } from '../models/Reminder.js';
 import { sendToUser, isPushEnabled } from './push.js';
@@ -64,7 +65,10 @@ export function createReminderRunner({
           try {
             const due = plant[kind.due]();
             const now = clock();
-            if (!(due instanceof Date) || !Number.isFinite(due.getTime()) || due > now || inactive.has(`${plant._id}:${kind.type}`) || (plant[kind.sent] && plant[kind.sent] >= due)) continue;
+            if (!(due instanceof Date) || !core('deliver', {
+              due: due.getTime(), now: now.getTime(), sent: plant[kind.sent]?.getTime(),
+              disabled: inactive.has(`${plant._id}:${kind.type}`),
+            })) continue;
             lease = await claim(plant, kind, due, now);
             if (!lease) continue;
             const name = plant.name;
